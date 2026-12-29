@@ -128,6 +128,8 @@ const UPNP_ERRORS = {
  * a playlist from a music service, or walking a large library.
  */
 const DEFAULT_TIMEOUT = 2500;
+/** Så hurtigt afslører en lukket keep-alive-forbindelse sig selv. */
+const STALE_SOCKET_MS = 250;
 const SLOW_ACTIONS = {
   AddURIToQueue: 15000,
   Browse: 8000,
@@ -186,6 +188,12 @@ async function soapRequest(options) {
   try {
     return await sendSoap({ ...options, timeout });
   } catch (error) {
+    // Forbindelsen var allerede lukket i den anden ende, da vi genbrugte den.
+    // Højttaleren har aldrig set kommandoen, så den kan sendes igen uanset hvad
+    // den gør — også "næste nummer" og "skru op", der ellers aldrig gentages.
+    if (error?.staleSocket && !options.signal?.aborted) {
+      return sendSoap({ ...options, timeout, freshSocket: true });
+    }
     const noAnswer = error?.upnpErrorCode === undefined && error?.statusCode === undefined;
     // `retry: false` is for a glance, not a command: a status read for the
     // settings page has nothing to gain from a second wait on a speaker that
@@ -202,7 +210,7 @@ async function soapRequest(options) {
     // A player that is actually there answers in tens of milliseconds, so the
     // second attempt gets a short leash: a transient drop recovers at once,
     // and a speaker that is genuinely off costs less than the first wait did.
-    return sendSoap({ ...options, timeout: Math.min(timeout, 1500) });
+    return sendSoap({ ...options, timeout: Math.min(timeout, 1500), freshSocket: true });
   }
 }
 
@@ -217,9 +225,19 @@ async function soapRequest(options) {
  * @param {number} [options.timeout]       Milliseconds before we give up. Default 6000.
  * @param {number} [options.port]          Overridable for tests; real players are always 1400.
  * @param {AbortSignal} [options.signal]
+ * @param {boolean} [options.freshSocket] Brug ikke en forbindelse fra puljen.
  * @returns {Promise<import('./xml').XmlNode>} The `<u:...Response>` element.
  */
-function sendSoap({ host, service, action, args = {}, timeout = DEFAULT_TIMEOUT, port = SONOS_PORT, signal }) {
+function sendSoap({
+  host,
+  service,
+  action,
+  args = {},
+  timeout = DEFAULT_TIMEOUT,
+  port = SONOS_PORT,
+  signal,
+  freshSocket = false,
+}) {
   const definition = SERVICES[service];
   if (!definition) throw new Error(`Unknown Sonos service: ${service}`);
 
@@ -245,12 +263,13 @@ function sendSoap({ host, service, action, args = {}, timeout = DEFAULT_TIMEOUT,
       return;
     }
     let settled = false;
+    const sentAt = Date.now();
 
     const request = http.request(
       {
         host,
         port,
-        agent,
+        agent: freshSocket ? false : agent,
         path: definition.control,
         method: 'POST',
         headers: {
@@ -360,13 +379,18 @@ function sendSoap({ host, service, action, args = {}, timeout = DEFAULT_TIMEOUT,
 
     request.on('error', (error) => {
       if (!cleanup()) return;
-      reject(
-        new SonosError(t('error.soapUnreachable', { service, action, host, message: error.message }), {
-          host,
-          service,
-          action,
-        }),
+      const problem = new SonosError(
+        t('error.soapUnreachable', { service, action, host, message: error.message }),
+        { host, service, action },
       );
+      // En død forbindelse fra puljen melder sig med det samme. Går der længere
+      // tid, kan højttaleren have nået at udføre kommandoen, og så er det ikke
+      // længere sikkert at gentage den.
+      problem.staleSocket =
+        request.reusedSocket === true &&
+        (error.code === 'ECONNRESET' || error.code === 'EPIPE') &&
+        Date.now() - sentAt < STALE_SOCKET_MS;
+      reject(problem);
     });
 
     request.end(body);
@@ -384,7 +408,8 @@ function sendSoap({ host, service, action, args = {}, timeout = DEFAULT_TIMEOUT,
 function httpGet(host, path, timeout = 5000, port = SONOS_PORT) {
   return new Promise((resolve, reject) => {
     const request = http.request(
-      { host, port, path, method: 'GET', agent, headers: {} },
+      // Sjældne kald, så de får altid deres egen forbindelse.
+      { host, port, path, method: 'GET', agent: false, headers: {} },
       (response) => {
         const chunks = [];
         response.on('data', (chunk) => chunks.push(chunk));

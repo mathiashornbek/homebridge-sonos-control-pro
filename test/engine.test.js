@@ -14,6 +14,9 @@ const { resolveTargets } = require('../src/engine/targets');
 const fixture = require('./fixtures/household');
 const { setLanguage } = require('../src/i18n');
 
+/** Samme forløb som i drift, bare uden ventetiden. */
+const FAST_CONFIRM = { pollMs: 5, settleMs: 300, retryDelays: [10, 10], regroupMs: 5 };
+
 const ROOMS = fixture.ROOMS;
 
 // These tests read the engine's own words back, and they were written in
@@ -75,7 +78,7 @@ async function harness({ scenes = fixture.SCENES, fast = true } = {}) {
     }
   }
 
-  const runner = new SceneRunner({ system, log: quietLog, getScenes: () => store.scenes });
+  const runner = new SceneRunner({ system, log: quietLog, getScenes: () => store.scenes, confirm: FAST_CONFIRM });
   const sceneByName = (name) => [...store.scenes.values()].find((scene) => scene.name === name);
 
   return {
@@ -2240,7 +2243,8 @@ test('a station the speaker keeps refusing is reported, not retried for ever', a
   assert.equal(result.ok, false);
   assert.match(result.steps[0].detail, /Invalid arguments|ugyldige argumenter/i);
   const sets = h.household.byName('Kitchen').calls.filter((call) => call.action === 'SetAVTransportURI');
-  assert.equal(sets.length, 2, 'once, and once more — not a loop');
+  // To i første omgang og ét for hvert af de to nye forsøg, suiten er sat til.
+  assert.equal(sets.length, 4, 'a few more times, and then it is reported — not a loop');
 });
 
 test('a Browse that fails does not empty the library', async (t) => {
@@ -2338,7 +2342,7 @@ async function bondedHarness() {
       steps: [{ action: 'playFavorite', target: { type: 'players', names: ['Kitchen'] }, params: { favorite: 'City Radio' } }],
     },
   ]);
-  const runner = new SceneRunner({ system, log: quietLog, getScenes: () => store.scenes });
+  const runner = new SceneRunner({ system, log: quietLog, getScenes: () => store.scenes, confirm: FAST_CONFIRM });
   const scene = [...store.scenes.values()][0];
   const satellite = [...system.players.values()].find((player) => player.invisible);
   const rooms = system.list();

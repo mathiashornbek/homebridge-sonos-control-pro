@@ -1,7 +1,7 @@
 {
   "name": "homebridge-sonos-control-pro",
   "displayName": "Sonos Control Pro",
-  "version": "3.7.0",
+  "version": "3.8.0",
   "description": "Sonos scenes as HomeKit switches, built and edited in a visual editor inside Homebridge. Local UPnP control — no cloud, no hub, no account.",
   "license": "MIT",
   "author": "Mathias Hornbek",
@@ -40,7 +40,7 @@
     "test": "node --test test/*.test.js",
     "test:ui": "node test/ui-smoke.mjs",
     "bench": "node test/bench-bridge.mjs && node test/bench-ui.mjs --delay=800 --runs=3",
-    "lint": "node --check index.js",
+    "lint": "node test/syntax.mjs",
     "prepublishOnly": "npm test"
   },
   "files": [

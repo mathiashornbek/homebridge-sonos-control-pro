@@ -228,7 +228,9 @@ class SonosControlProUiServer extends HomebridgePluginUiServer {
       throw new RequestError(t('error.badPath'), { status: 400 });
     }
 
-    const result = await this.proxy(method, route, payload.body, payload.timeout || 60000);
+    // "Kør" svarer først, når musikken spiller, og det kan tage flere forsøg.
+    const patience = route === '/scenes/run' ? 180000 : 60000;
+    const result = await this.proxy(method, route, payload.body, payload.timeout || patience);
 
     if (!result) {
       // Bridge is down: serve what we can straight from disk.

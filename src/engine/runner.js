@@ -3,6 +3,7 @@
 const { EventEmitter, setMaxListeners } = require('node:events');
 const { ACTIONS, playersForStep, describeStep, isExclusiveAction } = require('./actions');
 const { evaluateCondition } = require('./conditions');
+const { CONFIRM_TIMINGS, confirmPlaying, confirmGroup } = require('./confirm');
 const { t } = require('../i18n');
 
 /**
@@ -16,8 +17,15 @@ const { t } = require('../i18n');
  */
 
 const DEFAULT_MAX_RUNTIME_MS = 60000;
+/** En Spotify-liste tager normalt omkring tre sekunder. Først derover er det værd at nævne. */
+const SLOW_STEP_MS = 5000;
 /** Above this setTimeout fires immediately instead of waiting. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** Det længste, en indlejret scene kan bruge på at sikre sig, at den spiller. */
+const NESTED_CONFIRM_MS =
+  CONFIRM_TIMINGS.retryDelays.reduce((sum, ms) => sum + ms, 0) +
+  (CONFIRM_TIMINGS.retryDelays.length + 1) * CONFIRM_TIMINGS.settleMs;
 
 function sleep(ms, signal) {
   if (ms <= 0) return Promise.resolve();
@@ -45,9 +53,11 @@ class SceneRunner extends EventEmitter {
    * @param {import('../sonos/system').SonosSystem} options.system
    * @param {object} options.log
    * @param {() => Map<string, object>} options.getScenes  id → scene
+   * @param {Partial<typeof CONFIRM_TIMINGS>} [options.confirm] Suiten sætter dem lavt.
    */
-  constructor({ system, log, getScenes }) {
+  constructor({ system, log, getScenes, confirm = {} }) {
     super();
+    this.confirmTimings = { ...CONFIRM_TIMINGS, ...confirm };
     this.system = system;
     this.log = log;
     this.getScenes = getScenes;
@@ -151,7 +161,13 @@ class SceneRunner extends EventEmitter {
     const inFlight = recursive
       ? null
       : this.runsFor(sceneId).find(
-          (entry) => entry.exclusive && entry.branch === branch && entry.promise,
+          (entry) =>
+            entry.exclusive &&
+            entry.branch === branch &&
+            entry.promise &&
+            // Er scenen i gang med at vente på et nyt forsøg, betyder endnu et
+            // tryk "prøv nu" — ikke et utålmodigt gentryk.
+            (!entry.recovering || options.stack),
         );
 
     if (inFlight) {
@@ -261,7 +277,9 @@ class SceneRunner extends EventEmitter {
         }),
       );
 
+      const confirmations = [];
       const context = {
+        confirmations,
         system: this.system,
         log: this.log,
         sceneId,
@@ -307,15 +325,17 @@ class SceneRunner extends EventEmitter {
       // it as a success would make a chained scene report that it ran something
       // that never happened.
       record.aborted = controller.signal.aborted;
+      record.durationMs = Date.now() - startedAt;
+      const heard = record.aborted
+        ? false
+        : await this._confirm(confirmations, entry, record, controller.signal);
       record.ok =
         !record.aborted && record.steps.every((step) => step.ok || (step.skipped && !step.aborted));
       record.finishedAt = Date.now();
-      record.durationMs = record.finishedAt - startedAt;
+      let line = 'log.sceneDoneWithErrors';
+      if (record.ok) line = heard ? 'log.scenePlaying' : 'log.sceneDone';
       this.log.info(
-        t(record.ok ? 'log.sceneDone' : 'log.sceneDoneWithErrors', {
-          name: scene.name,
-          ms: record.durationMs,
-        }),
+        t(line, { name: scene.name, ms: record.durationMs, total: record.finishedAt - startedAt }),
       );
       return { ...record, sceneName: scene.name };
     } catch (error) {
@@ -344,6 +364,70 @@ class SceneRunner extends EventEmitter {
   }
 
   /**
+   * @private Sidste led: spiller musikken, og er alle rum med?
+   *
+   * Kører, når alle trin er færdige, så det hverken forsinker et trin eller
+   * tæller med i scenens tidsgrænse. Afbrydes scenen imens, er den bare afløst;
+   * trinene var udført, så det ændrer ikke på, at den lykkedes — medmindre
+   * musikken aldrig var kommet i gang.
+   *
+   * @returns {Promise<boolean>} Hørte vi musikken?
+   */
+  async _confirm(jobs, entry, record, signal) {
+    if (jobs.length === 0) return false;
+    const common = {
+      timings: this.confirmTimings,
+      sleep: (ms) => sleep(ms, signal),
+      system: this.system,
+    };
+    let heard = false;
+
+    await Promise.all(
+      jobs.map(async (job) => {
+        const { step } = job;
+        try {
+          if (job.members) {
+            const { rejoined, missing } = await confirmGroup({ ...common, ...job });
+            if (rejoined.length) this.log.info(t('log.rejoined', { names: rejoined.join(', ') }));
+            if (missing.length) {
+              const line = t('result.joinFailed', { names: missing.join(', ') });
+              step.detail = `${step.detail} · ${line}`;
+              this.log.warn(`   ${line}`);
+            }
+            return;
+          }
+          const result = await confirmPlaying({
+            ...common,
+            ...job,
+            onRetry: ({ message, delayMs }) => {
+              entry.recovering = true;
+              this.log.warn(
+                t('log.playRetry', { name: record.sceneName, message, seconds: Math.round(delayMs / 1000) }),
+              );
+            },
+          });
+          if (result.playing) heard = true;
+          if (result.playing && result.attempts > 1) {
+            const line = t('result.playedAtLast', { attempts: result.attempts });
+            step.detail = `${step.detail} · ${line}`;
+            this.log.info(`   ${line}`);
+          }
+        } catch (error) {
+          if (error?.aborted || signal.aborted) {
+            if (job.error) record.aborted = true;
+            return;
+          }
+          step.ok = false;
+          step.detail = error?.message || String(error);
+          this.log.error(t('log.stepFailed', { description: step.description, detail: step.detail }));
+        }
+      }),
+    );
+    entry.recovering = false;
+    return heard;
+  }
+
+  /**
    * @private How long this run is allowed to take.
    *
    * The ceiling used to be a flat sixty seconds, and the scene's own waits were
@@ -369,7 +453,9 @@ class SceneRunner extends EventEmitter {
     const planned = scene.mode === 'sequential' ? sequential : longest;
     const configured = Number(scene.maxRuntimeMs);
     const base = Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_MAX_RUNTIME_MS;
-    return Math.min(MAX_TIMER_MS, Math.max(1000, base, planned + 30000));
+    // Et trin, der kører en anden scene, venter også på, at den scene spiller.
+    const nested = steps.some((step) => step.action === 'runScene') ? NESTED_CONFIRM_MS : 0;
+    return Math.min(MAX_TIMER_MS, Math.max(1000, base, planned + 30000) + nested);
   }
 
   /** @private Pick the right list of steps and evaluate the scene condition. */
@@ -490,10 +576,19 @@ class SceneRunner extends EventEmitter {
     // scene — otherwise an interrupted run keeps issuing commands.
     const augmented = { ...step, _skipped: resolved.skipped };
     const bound = resolved.players.map((player) => player.withSignal(context.signal));
-    entry.detail = await definition.run(context, augmented, bound);
+    // `halts` læses nu, ikke når kontrollen kører: har scenen selv et senere
+    // trin, der sætter på pause, skal kontrollen ikke starte musikken igen.
+    const remember = (player, job) =>
+      context.confirmations.push({ ...job, step: entry, halts: player.commands.halts });
+    const own = {
+      ...context,
+      confirm: (job) => remember(job.player, job),
+      confirmGroup: (job) => remember(job.coordinator, job),
+    };
+    entry.detail = await definition.run(own, augmented, bound);
     entry.ok = true;
     entry.durationMs = Date.now() - startedAt;
-    if (entry.durationMs > 3000) {
+    if (entry.durationMs > SLOW_STEP_MS) {
       // Naming the slow step turns "why did that take ten seconds?" into an
       // answer instead of a guess.
       this.log.warn(
@@ -519,6 +614,11 @@ class SceneRunner extends EventEmitter {
     entry.ok = false;
     entry.detail = error?.message || String(error);
     this.log.warn(t('log.stepFailed', { description: entry.description, detail: entry.detail }));
+  }
+
+  /** Læg aktiviteten fra før genstarten ind bag den, der er kommet siden. */
+  restoreHistory(entries) {
+    this.history = [...this.history, ...entries].slice(0, this.historyLimit);
   }
 
   /** @private */

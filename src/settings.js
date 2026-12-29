@@ -41,6 +41,9 @@ const SCENES_FILE = 'scenes.json';
 /** File the plugin writes so the custom UI can find the running control API. */
 const RUNTIME_FILE = 'runtime.json';
 
+/** De seneste kørsler, så aktiviteten overlever en genstart. */
+const ACTIVITY_FILE = 'activity.json';
+
 /** Directory holding automatic backups of scenes.json. */
 const BACKUP_DIR = 'backups';
 
@@ -57,6 +60,7 @@ module.exports = {
   LEGACY_STATE_DIRS,
   SCENES_FILE,
   RUNTIME_FILE,
+  ACTIVITY_FILE,
   BACKUP_DIR,
   SCHEMA_VERSION,
 };

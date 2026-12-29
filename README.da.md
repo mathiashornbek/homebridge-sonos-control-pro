@@ -15,7 +15,7 @@
   <a href="https://github.com/mathiashornbek/homebridge-sonos-control-pro/actions"><img src="https://img.shields.io/github/actions/workflow/status/mathiashornbek/homebridge-sonos-control-pro/test.yml?label=CI" alt="CI-status"></a>
   <img src="https://img.shields.io/badge/node-22%20%7C%2024%20%7C%2026-brightgreen" alt="Node 22, 24 og 26">
   <img src="https://img.shields.io/badge/homebridge-1.8%20%7C%202.x-purple" alt="Homebridge 1.8 og 2.x">
-  <img src="https://img.shields.io/badge/tests-190%20%2B%20114-orange" alt="190 tests, 114 browserkontroller">
+  <img src="https://img.shields.io/badge/tests-253%20%2B%20114-orange" alt="253 tests, 114 browserkontroller">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT-licens"></a>
 </p>
 
@@ -165,7 +165,9 @@ Flytter du, bygger du din bridge om, eller eksperimenterer du bare — dine scen
 
 ## 📈 Se præcis hvad der skete
 
-Åbn fanen **Aktivitet**, og der ligger hver kørsel, trin for trin, med **hvor lang tid hvert trin tog** og **præcis hvad hver højttaler svarede**. ⏱️ Når noget opfører sig underligt, kan du se hvorfor på få sekunder — i stedet for at gætte ud fra en logfil. Et trin over tre sekunder nævnes også ved navn i Homebridge-loggen.
+Åbn fanen **Aktivitet**, og der ligger hver kørsel, trin for trin, med **hvor lang tid hvert trin tog** og **præcis hvad hver højttaler svarede**. ⏱️ Når noget opfører sig underligt, kan du se hvorfor på få sekunder — i stedet for at gætte ud fra en logfil. Et trin over fem sekunder nævnes også ved navn i Homebridge-loggen, og listen overlever en genstart.
+
+En scene er ikke færdig, når højttaleren siger *OK* — den er færdig, når højttaleren **spiller**. Kommer musikken ikke i gang, henter scenen den forfra og prøver igen, op til tre gange. Trykker du pause imens, eller sætter noget andet på i Sonos-appen, holder den sig væk. 🎧
 
 ---
 
@@ -311,7 +313,7 @@ Indstillingssiden viser to felter med vilje. Disse læses stadig fra `config.jso
 Issues og pull requests er meget velkomne. Testsuiten er kontrakten:
 
 ```bash
-npm test        # 229 tests mod en komplet efterligning af en Sonos-husstand
+npm test        # 253 tests mod en komplet efterligning af en Sonos-husstand
 npm run test:ui # 114 kontroller der styrer den rigtige brugerflade i Chromium
 ```
 

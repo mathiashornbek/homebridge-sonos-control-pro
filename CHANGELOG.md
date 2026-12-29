@@ -8,6 +8,33 @@ All notable changes to Sonos Control Pro, newest first.
 
 ---
 
+## 3.8.0
+
+En scene kunne melde "færdig", mens der var helt stille. Nu er den først
+færdig, når højttaleren spiller.
+
+- **Musikken bliver bekræftet.** `Play` svarer OK, når kommandoen er modtaget,
+  ikke når der er lyd. Målinger viste fem morgener, hvor højttaleren svarede
+  OK, bufferede i ti sekunder og gik i stå. Scenen spørger nu bagefter; spiller den
+  ikke, hentes kilden forfra, og der prøves igen op til tre gange. Pause og musik,
+  andre har sat på imens, bliver respekteret.
+- **Huset findes, også efter et strømsvigt.** Overvågningen blev kun startet, hvis
+  nogen svarede ved opstart. Nu ledes der videre, til de gør.
+- **Pause og spring bruger frisk gruppering.** Før kunne pause gå til en højttaler,
+  der ikke længere ledte gruppen. Den svarede "intet at pause", og det talte som
+  succes. Pause virker nu også, mens en station bufferer.
+- **En slukket højttaler holder ikke de andre tilbage.** Højst halvandet sekund, før
+  op til seks.
+- **Gruppen bliver kontrolleret,** og rum, der mangler, sættes ind igen.
+- **En lukket forbindelse koster ikke længere en kommando,** heller ikke dem, der
+  ellers aldrig gentages: næste, forrige og relativ lydstyrke.
+- **Loggen siger hvorfor.** Afvisninger har årsagen med, manglende lydstyrker bliver
+  nævnt, og "næste" på en radiostation er ikke længere en fejl.
+- **Aktiviteten overlever en genstart.**
+- `npm run lint` tjekker alle filer og ikke kun `index.js`. 24 nye tests.
+
+---
+
 ## 3.7.0
 
 A scene said its favourite "no longer exists". It existed. This release is

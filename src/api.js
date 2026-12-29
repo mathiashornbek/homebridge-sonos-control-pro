@@ -489,7 +489,7 @@ class ControlApi {
       const resolved =
         definition.targets === 'none'
           ? { players: [], missing: [], skipped: [] }
-          : await resolveTargets(system, step.target);
+          : await resolveTargets(system, step.target, { refreshTopology: true });
       const players = definition.targets === 'single' ? resolved.players.slice(0, 1) : resolved.players;
       if (definition.targets !== 'none' && players.length === 0) {
         this._send(response, 200, {

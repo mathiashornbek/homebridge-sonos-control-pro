@@ -6,6 +6,7 @@ const { SonosSystem } = require('./sonos/system');
 const { SceneRunner } = require('./engine/runner');
 const { SceneSwitch } = require('./accessory');
 const { ControlApi } = require('./api');
+const { ActivityLog } = require('./activity');
 const { listPresets, getPreset, validatePreset } = require('./presets');
 const { agent } = require('./sonos/soap');
 const { setLanguage, t, currentLanguage } = require('./i18n');
@@ -83,6 +84,14 @@ class SonosControlPlatform {
       this._saveTimer.unref?.();
     });
 
+    // Broen genstartes hver nat, og aktiviteten lå kun i hukommelsen. Det, man
+    // helst vil slå op — hvad skete der kl. 6:30 i forgårs? — var altid væk.
+    this.activity = new ActivityLog({ dir: this.store.dir, log });
+    this.runner.on('finish', () => this.activity.save(this.runner.history));
+
+    this._announced = false;
+    this.system.on('players', (players) => this._announceHousehold(players));
+
     this.api.on('didFinishLaunching', () => {
       this.start().catch((error) => {
         this.log.error(t('log.startFailed', { message: error.stack || error.message }));
@@ -153,6 +162,7 @@ class SonosControlPlatform {
 
   async start() {
     this.store.load();
+    this.runner.restoreHistory(this.activity.load());
     const count = this.store.scenes.size;
     this.log.info(
       t(count === 1 ? 'log.loadedOne' : 'log.loaded', { name: t('app.name'), version: VERSION, count }),
@@ -181,39 +191,46 @@ class SonosControlPlatform {
       this.syncAccessories();
     });
 
+    // Overvågningen startes før søgningen og uanset hvad den finder. Den blev
+    // før kun startet, hvis nogen svarede — så efter et strømsvigt, hvor Pi'en
+    // var hurtigst oppe, blev grupperingen aldrig opdateret igen, og nye
+    // højttalere aldrig fundet, før nogen genstartede broen.
+    this.system.startTopologyWatch();
+    this.system.startDiscoveryWatch(clampNumber(this.config.rediscoverIntervalMs, 60000, 3600000, 300000));
+
     try {
-      const players = await this.system.discover();
-      if (players.length > 0) {
-        this.log.info(
-          t('log.foundPlayers', {
-            count: players.length,
-            names: players.map((player) => player.name).join(', '),
-          }),
-        );
-        this.system.startTopologyWatch();
-        // Sweep now and then so a speaker you set up this afternoon is simply
-        // there, without a restart or a button.
-        this.system.startDiscoveryWatch(clampNumber(this.config.rediscoverIntervalMs, 60000, 3600000, 300000));
-        this.system
-          .getLibrary()
-          .then((library) =>
-            // At info, once, at startup: which room served the list and how
-            // long it is. When a favourite is reported missing an hour later,
-            // this line is what says whether the list was ever there.
-            this.log.info(
-              t(library.loaded ? 'log.libraryLoaded' : 'log.libraryNotLoaded', {
-                favorites: library.favorites.length,
-                playlists: library.playlists.length,
-                radio: library.radio.length,
-                source: library.source || '?',
-              }),
-            ),
-          )
-          .catch(() => {});
-      }
+      await this.system.discover();
     } catch (error) {
       this.log.warn(t('log.discoveryFailed', { message: error.message }));
     }
+  }
+
+  /** @private Første gang husstanden er fundet — ved opstart, eller når strømmen er tilbage. */
+  _announceHousehold(players) {
+    if (this._announced || players.length === 0) return;
+    this._announced = true;
+    this.log.info(
+      t('log.foundPlayers', {
+        count: players.length,
+        names: players.map((player) => player.name).join(', '),
+      }),
+    );
+    this.system
+      .getLibrary()
+      .then((library) =>
+        // At info, once, at startup: which room served the list and how
+        // long it is. When a favourite is reported missing an hour later,
+        // this line is what says whether the list was ever there.
+        this.log.info(
+          t(library.loaded ? 'log.libraryLoaded' : 'log.libraryNotLoaded', {
+            favorites: library.favorites.length,
+            playlists: library.playlists.length,
+            radio: library.radio.length,
+            source: library.source || '?',
+          }),
+        ),
+      )
+      .catch(() => {});
   }
 
   /**
@@ -299,6 +316,8 @@ class SonosControlPlatform {
 
   stop() {
     this.runner.cancelAll();
+    this.activity.flush();
+    clearTimeout(this._saveTimer);
     this.store.unwatch();
     this.system.stop();
     this.api_?.stop();
@@ -425,7 +444,7 @@ class SonosControlPlatform {
    */
   _nameFingerprint(accessory) {
     const service = accessory.getService?.(this.api.hap.Service.Switch);
-    return `${accessory.displayName} ${service?.displayName ?? ''}`;
+    return JSON.stringify([accessory.displayName, service?.displayName ?? '']);
   }
 
   /** Execution context for one-off step tests from the settings UI. */

@@ -17,6 +17,9 @@ const { SceneRunner } = require('../src/engine/runner');
 const { SceneStore } = require('../src/store');
 const { ControlApi } = require('../src/api');
 
+/** Samme forløb som i drift, bare uden ventetiden. */
+const FAST_CONFIRM = { pollMs: 5, settleMs: 300, retryDelays: [10, 10], regroupMs: 5 };
+
 const ROOMS = ['Kitchen', 'Pantry', 'Living Room', 'Study'];
 
 async function apiHarness() {
@@ -41,7 +44,7 @@ async function apiHarness() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-api-'));
   const store = new SceneStore({ storagePath: dir, log: quietLog });
   store.load();
-  const runner = new SceneRunner({ system, log: quietLog, getScenes: () => store.scenes });
+  const runner = new SceneRunner({ system, log: quietLog, getScenes: () => store.scenes, confirm: FAST_CONFIRM });
 
   const platform = {
     version: '1.0.0-test',

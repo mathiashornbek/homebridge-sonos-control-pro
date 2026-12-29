@@ -2,6 +2,7 @@
 
 const { performance: perf } = require('node:perf_hooks');
 const { resolveTargets, describeTarget } = require('./targets');
+const { classify } = require('../sonos/didl');
 const { t, tFirst } = require('../i18n');
 
 /**
@@ -137,6 +138,9 @@ async function forEachPlayer(players, log, worker) {
   results.forEach((result, index) => {
     if (result.status === 'rejected') {
       failed.push(players[index].name);
+      // Den første årsag følger med ud. "Ingen tog imod det" uden et hvorfor
+      // er en fejlmelding, ingen kan bruge til noget.
+      failed.reason ??= result.reason?.message || String(result.reason);
       log.debug?.(`  ↳ ${players[index].name}: ${result.reason?.message || result.reason}`);
     }
   });
@@ -150,7 +154,9 @@ function summarise(players, failed, skipped, verb) {
   // failed: …" and be recorded as ok, so a step marked "stop the scene if this
   // fails" did not stop it, and the run went green with nothing done at all.
   if (players.length > 0 && done === 0) {
-    throw new Error(t('error.everyPlayerFailed', { names: failed.join(', ') }));
+    throw new Error(
+      `${t('error.everyPlayerFailed', { names: failed.join(', ') })}${failed.reason ? ` — ${failed.reason}` : ''}`,
+    );
   }
   const parts = [
     done === 1 ? t('result.onOneSpeaker', { verb }) : t('result.onSpeakers', { verb, done }),
@@ -159,6 +165,71 @@ function summarise(players, failed, skipped, verb) {
   if (failed.length) parts.push(t('result.failed', { names: failed.join(', ') }));
   return parts.join(' · ');
 }
+
+/**
+ * Sæt en kilde på, og bed scenen om at sikre sig, at den kommer til at spille.
+ *
+ * Slår starten fejl, er det ikke nødvendigvis slut: scenen prøver igen, når
+ * resten er på plads. Kun et trin markeret "stop scenen, hvis det fejler" fejler
+ * med det samme — det er præcis, hvad markeringen beder om.
+ *
+ * @returns {Promise<{how: 'loaded'|'reused', error: Error|null}>}
+ */
+async function startSource(ctx, step, player, item, start = () => ctx.system.playOn(player, item)) {
+  let how = 'loaded';
+  let error = null;
+  try {
+    how = await start();
+  } catch (problem) {
+    if (problem?.aborted || !ctx.confirm || step.stopOnError) throw problem;
+    error = problem;
+  }
+  ctx.confirm?.({ player, item, error });
+  return { how, error };
+}
+
+/** Er 701 "der er intet at pause" — eller "ikke lige nu"? */
+async function pausePlayer(player) {
+  try {
+    await player.pause();
+  } catch (error) {
+    if (error.upnpErrorCode !== 701 && error.upnpErrorCode !== 800) throw error;
+    // Mens en station buffer, afviser højttaleren Pause med samme kode, som når
+    // den er stille — og begynder så at spille et øjeblik efter. Stop virker.
+    // Kun TRANSITIONING: en soundbar på TV-lyd står i PLAYING og skal have fred.
+    const info = await player.getTransportInfo().catch(() => null);
+    if (info?.state === 'TRANSITIONING') await player.stop();
+  }
+}
+
+/** Næste/forrige. En radiostation har ingen numre at springe i, og det er ikke en fejl. */
+async function skipTrack(ctx, step, players, command) {
+  const targets = toCoordinators(ctx.system, players);
+  const stations = [];
+  const failed = await forEachPlayer(targets, ctx.log, async (player) => {
+    try {
+      await player[command]();
+    } catch (error) {
+      if (error.upnpErrorCode === undefined) throw error;
+      const media = await player.getMediaInfo().catch(() => null);
+      if (!media || !classify(media.uri).isStream) throw error;
+      stations.push(player.name);
+    }
+  });
+  const nothingToSkip = stations.length ? t('result.nothingToSkip', { names: stations.join(', ') }) : '';
+  if (nothingToSkip) ctx.log.info(`   ${nothingToSkip}`);
+  if (stations.length === targets.length && stations.length > 0) return nothingToSkip;
+  const summary = summarise(
+    targets.filter((player) => !stations.includes(player.name)),
+    failed,
+    step._skipped,
+    t(`verb.${command}`),
+  );
+  return nothingToSkip ? `${summary} · ${nothingToSkip}` : summary;
+}
+
+/** Så længe må de langsomste højttalere holde musikken tilbage. */
+const VOLUME_GRACE_MS = 1500;
 
 /**
  * Read a numeric parameter, refusing blanks.
@@ -386,7 +457,13 @@ const ACTIONS = {
       await system.ensureReady().catch(() => {});
       await system.refreshTopology(undefined, { maxAgeMs: 750 }).catch(() => {});
 
-      const coordinatorRoom = system.resolve(params.coordinator);
+      let coordinatorRoom = system.resolve(params.coordinator);
+      if (!coordinatorRoom && params.coordinator) {
+        // En højttaler, der lige har været slukket, er glemt, til næste søgning
+        // finder den. Led nu i stedet for at opgive scenen.
+        await system.discover({ force: true }).catch(() => {});
+        coordinatorRoom = system.resolve(params.coordinator);
+      }
       const coordinator = bind(coordinatorRoom);
       if (!coordinator) throw new Error(t('error.coordinatorGone', { name: params.coordinator }));
 
@@ -505,10 +582,15 @@ const ACTIONS = {
       }
 
       let sourceError = null;
+      let willRetry = false;
       if (item) {
         opening.push(async () => {
           try {
-            const how = await system.playOn(coordinator, item);
+            const { how, error } = await startSource(ctx, step, coordinator, item);
+            if (error) {
+              willRetry = true;
+              throw error;
+            }
             notes.push(
               how === 'reused'
                 ? t('describe.continuedPlaying', { title: item.title })
@@ -538,16 +620,19 @@ const ACTIONS = {
       const volumeMap = params.volumes || {};
       const volumeTargets = [coordinator, ...members];
       const volumeWork = [];
+      const levelMissing = new Set();
       for (const player of volumeTargets) {
         const explicit = findVolumeFor(volumeMap, player, system);
         const value = explicit !== null ? explicit : fallbackVolume;
         if (value === null) continue;
+        levelMissing.add(player.name);
         volumeWork.push(
           (async () => {
             await phaseAt(volumeDelay);
-            await player.setVolume(value).catch((error) => {
-              ctx.log.debug?.(`  ↳ ${player.name}: ${error.message}`);
-            });
+            await player.setVolume(value).then(
+              () => levelMissing.delete(player.name),
+              (error) => ctx.log.debug?.(`  ↳ ${player.name}: ${error.message}`),
+            );
           })(),
         );
       }
@@ -557,13 +642,31 @@ const ACTIONS = {
         await Promise.all([...opening.map((start) => start()), ...volumeWork]);
       } else {
         // Levels first, then everything that makes a sound.
-        await Promise.all(volumeWork);
+        //
+        // Men ikke for enhver pris. En vågen højttaler har sit niveau på under
+        // 50 ms; én der er slukket ved kontakten, brugte fire sekunder på ikke
+        // at svare, og så længe var hele huset stille.
+        let grace;
+        await Promise.race([
+          Promise.all(volumeWork),
+          new Promise((resolve) => {
+            grace = setTimeout(resolve, VOLUME_GRACE_MS);
+          }),
+        ]).finally(() => clearTimeout(grace));
+        await phaseAt(0);
         await Promise.all(opening.map((start) => start()));
       }
       if (leaversToMove.length) {
         notes.push(t('result.left', { names: leaversToMove.map((p) => p.name).join(', ') }));
       }
-      if (volumeWork.length) notes.push(t('result.volumesSet', { count: volumeWork.length }));
+      if (volumeWork.length) {
+        notes.push(t('result.volumesSet', { count: volumeWork.length - levelMissing.size }));
+        if (levelMissing.size) {
+          const line = t('result.volumesFailed', { names: [...levelMissing].join(', ') });
+          notes.push(line);
+          ctx.log.warn(`   ${line}`);
+        }
+      }
 
       // ── grouping ── one shared moment where the whole group forms.
       if (membersToJoin.length > 0) {
@@ -583,6 +686,7 @@ const ACTIONS = {
           }),
         );
         if (failedNames.length) notes.push(t('result.joinFailed', { names: failedNames.join(', ') }));
+        ctx.confirmGroup?.({ coordinator, members: membersToJoin });
       }
       if (skippedGrouping > 0) notes.push(t('result.alreadyInPlace', { count: skippedGrouping }));
 
@@ -617,7 +721,7 @@ const ACTIONS = {
       notes.push(`${Date.now() - startedAt} ms`);
       const summary = `${coordinator.name}: ${notes.join(' · ')}`;
       // The grouping has been done; now say that the music was not.
-      if (sourceError) throw new Error(summary);
+      if (sourceError && !willRetry) throw new Error(summary);
       return summary;
     },
   },
@@ -632,7 +736,8 @@ const ACTIONS = {
       const player = playbackTarget(ctx.system, players[0]);
       if (!player) throw new Error(t('error.noSpeakerChosen'));
       const favorite = await resolveSource(ctx.system, sourceOf(step, 'favorite'));
-      const how = await ctx.system.playOn(player, favorite);
+      const { how, error } = await startSource(ctx, step, player, favorite);
+      if (error) return t('result.sourceFailed', { message: error.message });
       return t(how === 'reused' ? 'result.continuing' : 'result.playing', {
         title: favorite.title,
         player: player.name,
@@ -648,7 +753,8 @@ const ACTIONS = {
       const player = playbackTarget(ctx.system, players[0]);
       if (!player) throw new Error(t('error.noSpeakerChosen'));
       const playlist = await resolveSource(ctx.system, sourceOf(step, 'playlist'));
-      const how = await ctx.system.playOn(player, playlist);
+      const { how, error } = await startSource(ctx, step, player, playlist);
+      if (error) return t('result.sourceFailed', { message: error.message });
       return t(how === 'reused' ? 'result.continuingPlaylist' : 'result.playingPlaylist', {
         title: playlist.title,
         player: player.name,
@@ -664,7 +770,8 @@ const ACTIONS = {
       const player = playbackTarget(ctx.system, players[0]);
       if (!player) throw new Error(t('error.noSpeakerChosen'));
       const station = await resolveSource(ctx.system, sourceOf(step, 'radio'));
-      await ctx.system.playOn(player, station);
+      const { error } = await startSource(ctx, step, player, station);
+      if (error) return t('result.sourceFailed', { message: error.message });
       return t('result.playingRadio', { title: station.title, player: player.name });
     },
   },
@@ -679,7 +786,9 @@ const ACTIONS = {
     async run(ctx, step, players) {
       const player = playbackTarget(ctx.system, players[0]);
       if (!player) throw new Error(t('error.noSpeakerChosen'));
-      await player.playItem({ uri: step.params.uri, title: step.params.title || 'Stream' });
+      const item = { uri: step.params.uri, title: step.params.title || 'Stream' };
+      const { error } = await startSource(ctx, step, player, item, () => player.playItem(item));
+      if (error) return t('result.sourceFailed', { message: error.message });
       return t('result.playingUri', { uri: step.params.uri, player: player.name });
     },
   },
@@ -700,17 +809,8 @@ const ACTIONS = {
     targets: 'multi',
     params: [],
     async run(ctx, step, players) {
-      // An idle player answers 701 to Pause; that is not an error worth showing
-      // the user, so swallow exactly that case.
       const targets = toCoordinators(ctx.system, players);
-      const failed = await forEachPlayer(targets, ctx.log, async (player) => {
-        try {
-          await player.pause();
-        } catch (error) {
-          if (error.upnpErrorCode === 701 || error.upnpErrorCode === 800) return;
-          throw error;
-        }
-      });
+      const failed = await forEachPlayer(targets, ctx.log, pausePlayer);
       return summarise(targets, failed, step._skipped, t('verb.pause'));
     },
   },
@@ -752,22 +852,14 @@ const ACTIONS = {
     category: 'playback',
     targets: 'multi',
     params: [],
-    async run(ctx, step, players) {
-      const targets = toCoordinators(ctx.system, players);
-      const failed = await forEachPlayer(targets, ctx.log, (player) => player.next());
-      return summarise(targets, failed, step._skipped, t('verb.next'));
-    },
+    run: (ctx, step, players) => skipTrack(ctx, step, players, 'next'),
   },
 
   previous: {
     category: 'playback',
     targets: 'multi',
     params: [],
-    async run(ctx, step, players) {
-      const targets = toCoordinators(ctx.system, players);
-      const failed = await forEachPlayer(targets, ctx.log, (player) => player.previous());
-      return summarise(targets, failed, step._skipped, t('verb.previous'));
-    },
+    run: (ctx, step, players) => skipTrack(ctx, step, players, 'previous'),
   },
 
   playLineIn: {
@@ -884,12 +976,14 @@ const ACTIONS = {
     targets: 'multi',
     params: [{ key: 'coordinator', type: 'player', required: true }],
     async run(ctx, step, players) {
+      // Først topologien, så lederen. Den anden vej rundt blev lederen valgt ud
+      // fra et billede, der kunne være et halvt minut gammelt.
+      await ctx.system.refreshTopology(undefined, { maxAgeMs: 750 }).catch(() => {});
       const chosen = ctx.system.resolve(step.params.coordinator);
       if (!chosen) throw new Error(t('error.coordinatorMissing', { name: step.params.coordinator }));
       // `x-rincon:` only accepts a group coordinator. If the chosen room is
       // itself following someone, joining its UUID would fault on every member.
       const coordinator = inheritSignal(chosen, ctx.system.coordinatorFor(chosen) || chosen);
-      await ctx.system.refreshTopology(undefined, { maxAgeMs: 750 }).catch(() => {});
       const joiners = players.filter(
         (player) =>
           player.uuid !== coordinator.uuid &&
@@ -1255,7 +1349,11 @@ async function playersForStep(system, step) {
   if (!definition) throw new Error(t('error.unknownAction', { action: step.action }));
   if (definition.targets === 'none') return { players: [], missing: [], skipped: [] };
 
-  const resolved = await resolveTargets(system, step.target);
+  // Altid med frisk gruppering. Play, pause og spring sendes til gruppens leder,
+  // og hvem det er, kan være ændret i Sonos-appen for et øjeblik siden. Med det
+  // gamle billede gik Pause til en følger, der svarede 701 — "intet at pause" —
+  // og scenen meldte succes, mens musikken spillede videre.
+  const resolved = await resolveTargets(system, step.target, { refreshTopology: true });
   if (definition.targets === 'single') {
     // "One speaker" plus a target of "all speakers" is not a choice, it is a
     // missing choice — and taking the first of the list meant the step played

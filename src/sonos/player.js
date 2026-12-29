@@ -110,6 +110,12 @@ class SonosPlayer {
     this.coordinatorUuid = uuid;
     this.groupId = '';
     this.invisible = false;
+    /**
+     * Hvor mange gange nogen har bedt højttaleren om at tie stille. En scene,
+     * der er ved at sikre sig at musikken kom i gang, læser den for at opdage,
+     * at stilheden er med vilje. Et objekt, så `withSignal`-kopier deler det.
+     */
+    this.commands = { halts: 0 };
   }
 
   get isCoordinator() {
@@ -175,10 +181,17 @@ class SonosPlayer {
   }
 
   pause() {
+    this.commands.halts += 1;
     return this._call('AVTransport', 'Pause', { InstanceID: 0 });
   }
 
   stop() {
+    this.commands.halts += 1;
+    return this.resetTransport();
+  }
+
+  /** Stands transporten for at kunne indlæse forfra. Ikke et ønske om stilhed. */
+  resetTransport() {
     return this._call('AVTransport', 'Stop', { InstanceID: 0 });
   }
 
@@ -277,10 +290,12 @@ class SonosPlayer {
    * Sonos app itself does.
    *
    * @param {{uri: string, metadata?: string, isContainer?: boolean, title?: string}} playable
+   * @param {{fresh?: boolean}} [options] `fresh` indlæser kilden forfra, også når
+   *   transporten allerede står på den.
    * @returns {Promise<'loaded'|'reused'>} Whether the source had to be loaded,
    *   or was already on the transport and merely told to play.
    */
-  async playItem(playable) {
+  async playItem(playable, { fresh = false } = {}) {
     const { uri } = playable;
     if (!uri) throw new Error(t('error.nothingToPlay'));
 
@@ -334,11 +349,12 @@ class SonosPlayer {
     //
     // A follower's transport reads `x-rincon:` and never matches, so a speaker
     // inside someone else's group still takes the full path.
-    if (await this._isPointedAt(uri)) {
+    if (!fresh && (await this._isPointedAt(uri))) {
       await this.play();
       return 'reused';
     }
-    await this._loadSource(uri, metadata);
+    // Et nyt forsøg er allerede gentagelsen. Den, der bad om det, styrer tempoet.
+    await this._loadSource(uri, metadata, { again: !fresh });
     await this.play();
     return 'loaded';
   }
@@ -364,7 +380,7 @@ class SonosPlayer {
    *
    * @private
    */
-  async _loadSource(uri, metadata) {
+  async _loadSource(uri, metadata, { again = true } = {}) {
     const patient = { timeout: SLOW_ACTIONS.AddURIToQueue, retry: false };
     try {
       await this.setAVTransportURI(uri, metadata, patient);
@@ -377,6 +393,7 @@ class SonosPlayer {
         if (await this._isPointedAt(uri)) return;
         throw error;
       }
+      if (!again) throw error;
       await new Promise((resolve) => setTimeout(resolve, 1000));
       await this.setAVTransportURI(uri, metadata, patient);
     }
@@ -636,8 +653,8 @@ class SonosPlayer {
   // ---------------------------------------------------------------- topology
 
   /** Raw `ZoneGroupState` XML, as reported by this player. */
-  async getZoneGroupState() {
-    const response = await this._call('ZoneGroupTopology', 'GetZoneGroupState', {});
+  async getZoneGroupState(options = {}) {
+    const response = await this._call('ZoneGroupTopology', 'GetZoneGroupState', {}, options);
     return text(response, 'ZoneGroupState', '');
   }
 

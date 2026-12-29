@@ -3,6 +3,7 @@
 const { EventEmitter } = require('node:events');
 const { discover } = require('./ssdp');
 const { SonosPlayer } = require('./player');
+const { SLOW_ACTIONS } = require('./soap');
 const { parseXml, findAll } = require('./xml');
 const { t } = require('../i18n');
 
@@ -64,6 +65,17 @@ function variantsOverlap(left, right) {
  *  - resolve friendly room names to players, tolerantly
  *  - cache favourites / playlists / radio so the UI feels instant
  */
+/**
+ * Så længe får den foretrukne højttaler til at svare på topologien, før alle
+ * bliver spurgt på én gang. En vågen højttaler svarer på 5-20 ms; at vente de
+ * fulde fem sekunder plus et nyt forsøg holdt hver scene tilbage i over seks
+ * sekunder, når netop den var slukket.
+ */
+const TOPOLOGY_FIRST_MS = 1500;
+
+/** Ventetid mellem søgninger, så længe ingen svarer. Fordobles op til et minut. */
+const EMPTY_RETRY_MS = 10000;
+
 class SonosSystem extends EventEmitter {
   /**
    * @param {object} options
@@ -75,6 +87,7 @@ class SonosSystem extends EventEmitter {
    * @param {number} [options.describeTimeoutMs] How long to wait for one
    *   speaker's device description during discovery. A speaker that is off
    *   costs this much on every sweep; the suite sets it low.
+   * @param {number} [options.emptyRetryMs] Ventetid før næste søgning, når ingen svarede.
    */
   constructor({
     log,
@@ -83,6 +96,7 @@ class SonosSystem extends EventEmitter {
     topologyIntervalMs = 30000,
     libraryTtlMs = 300000,
     describeTimeoutMs = 4000,
+    emptyRetryMs = EMPTY_RETRY_MS,
     port,
     discoverFn = discover,
   } = {}) {
@@ -103,6 +117,7 @@ class SonosSystem extends EventEmitter {
     this.topologyIntervalMs = topologyIntervalMs;
     this.libraryTtlMs = libraryTtlMs;
     this.describeTimeoutMs = describeTimeoutMs;
+    this.emptyRetryMs = emptyRetryMs;
 
     /** @type {Map<string, SonosPlayer>} keyed by UUID */
     this.players = new Map();
@@ -141,6 +156,10 @@ class SonosSystem extends EventEmitter {
     this._missing = new Set();
     this._topologyTimer = null;
     this._rediscoverTimer = null;
+    this._emptyTimer = null;
+    this._emptySweeps = 0;
+    /** Tæller op, hver gang vi selv ændrer en gruppe. Se `noteGrouping`. */
+    this._groupingEpoch = 0;
     this._discovering = null;
     this.lastDiscoveryAt = 0;
     this.lastTopologyAt = 0;
@@ -305,7 +324,6 @@ class SonosSystem extends EventEmitter {
         this._upsert(player);
         if (!seed) seed = player;
       }
-      this._firstSweep = this._firstSweep === undefined ? true : false;
       this._knownBefore = knownBefore;
 
       if (!seed) {
@@ -316,9 +334,19 @@ class SonosSystem extends EventEmitter {
         // we were handed did not answer. The second case used to say nothing —
         // and the first threw a ReferenceError instead of the sentence below.
         const hosts = [...targets.values()].map((target) => target.host).join(', ');
-        this.log.warn(hosts ? t('log.noPlayersAnswered', { hosts }) : t('log.noPlayers'));
+        // Én gang pr. udfald. Søgningen gentages, til nogen svarer, og den samme
+        // advarsel hvert minut ville skjule alt andet i loggen.
+        const line = hosts ? t('log.noPlayersAnswered', { hosts }) : t('log.noPlayers');
+        if (this._emptySweeps === 0) this.log.warn(line);
+        else this.log.debug?.(line);
+        this._emptySweeps += 1;
+        this._retryWhileEmpty();
         return [];
       }
+      this._emptySweeps = 0;
+      // Først når nogen har svaret, tæller det som den første søgning. Ellers
+      // blev hele huset meldt som nye højttalere efter et strømsvigt.
+      this._firstSweep = this._firstSweep === undefined;
 
       await this.refreshTopology(seed);
       this.lastDiscoveryAt = Date.now();
@@ -402,8 +430,23 @@ class SonosSystem extends EventEmitter {
     return this._topologyPromise;
   }
 
-  /** @private */
+  /**
+   * @private Hent topologien og tag den i brug — medmindre vi selv har flyttet
+   * rundt på grupperne, mens svaret var undervejs. Så beskriver svaret huset,
+   * som det så ud før, og ville overskrive det, vi lige har gjort.
+   */
   async _refreshTopology(seed) {
+    for (let round = 0; round < 3; round += 1) {
+      const epoch = this._groupingEpoch;
+      const xml = await this._askTopology(seed);
+      if (!xml) return this.groups;
+      if (epoch === this._groupingEpoch) return this._applyTopology(xml);
+    }
+    return this.groups;
+  }
+
+  /** @private Den rå topologi fra den første, der svarer. Tom, hvis ingen gør. */
+  async _askTopology(seed) {
     // Prefer whoever answered last: a sleeping speaker must not cost us a full
     // timeout on every single refresh just because it sorts first by name.
     const source =
@@ -411,16 +454,22 @@ class SonosSystem extends EventEmitter {
       (this._topologySource && this.players.get(this._topologySource.uuid)) ||
       this.list()[0] ||
       [...this.players.values()][0];
-    if (!source) return this.groups;
+    if (!source) return '';
 
     let xml = '';
     let answered = source;
     try {
-      xml = await source.getZoneGroupState();
+      xml = await source.getZoneGroupState({
+        timeout: Math.min(TOPOLOGY_FIRST_MS, SLOW_ACTIONS.GetZoneGroupState),
+        retry: false,
+      });
     } catch (error) {
       // Ask everyone else at once instead of waiting out one timeout after
       // another — the first usable answer wins.
-      const alternates = [...this.players.values()].filter((player) => player !== source);
+      //
+      // Den første er med igen: den fik kun kort tid, og den kan være den
+      // eneste, der er.
+      const alternates = [...new Set([...this.players.values(), source])];
       if (alternates.length > 0) {
         try {
           const winner = await Promise.any(
@@ -443,11 +492,15 @@ class SonosSystem extends EventEmitter {
         // 25 seconds and then did it again on the next refresh.
         this.lastTopologyAt = Date.now();
         this.log.debug?.(t('log.topologyFailed', { message: error.message }));
-        return this.groups;
+        return '';
       }
     }
     this._topologySource = answered;
+    return xml;
+  }
 
+  /** @private Byg vores billede af husstanden ud fra ét topologisvar. */
+  _applyTopology(xml) {
     const document = parseXml(xml);
     const groupNodes = findAll(document, 'ZoneGroup');
     if (groupNodes.length === 0) return this.groups;
@@ -571,6 +624,7 @@ class SonosSystem extends EventEmitter {
     const player = this.players.get(playerUuid);
     if (!player) return;
     player.coordinatorUuid = coordinatorUuid || playerUuid;
+    this._groupingEpoch += 1;
     this._rebuildGroups();
   }
 
@@ -611,7 +665,25 @@ class SonosSystem extends EventEmitter {
     this._rediscoverTimer.unref?.();
   }
 
+  /**
+   * @private Søg igen snart, når ingen svarede.
+   *
+   * Efter et strømsvigt er Pi'en ofte oppe før både router og højttalere. At
+   * vente fem minutter på næste søgning er fem minutter, hvor intet virker.
+   */
+  _retryWhileEmpty() {
+    if (!this._rediscoverTimer || this._emptyTimer) return;
+    const delay = Math.min(60000, this.emptyRetryMs * 2 ** Math.min(this._emptySweeps - 1, 3));
+    this._emptyTimer = setTimeout(() => {
+      this._emptyTimer = null;
+      this.discover({ force: true }).catch(() => {});
+    }, delay);
+    this._emptyTimer.unref?.();
+  }
+
   stop() {
+    clearTimeout(this._emptyTimer);
+    this._emptyTimer = null;
     if (this._topologyTimer) {
       clearInterval(this._topologyTimer);
       this._topologyTimer = null;

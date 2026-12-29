@@ -15,7 +15,7 @@
   <a href="https://github.com/mathiashornbek/homebridge-sonos-control-pro/actions"><img src="https://img.shields.io/github/actions/workflow/status/mathiashornbek/homebridge-sonos-control-pro/test.yml?label=CI" alt="CI status"></a>
   <img src="https://img.shields.io/badge/node-22%20%7C%2024%20%7C%2026-brightgreen" alt="Node 22/24/26">
   <img src="https://img.shields.io/badge/homebridge-1.8%20%7C%202.x-purple" alt="Homebridge 1.8/2.x">
-  <img src="https://img.shields.io/badge/tests-190%20%2B%20114-orange" alt="190 unit tests, 114 browser checks">
+  <img src="https://img.shields.io/badge/tests-253%20%2B%20114-orange" alt="253 unit tests, 114 browser checks">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
 </p>
 
@@ -165,7 +165,9 @@ Moving house, rebuilding your bridge or just experimenting — your scenes are a
 
 ## 📈 See exactly what happened
 
-Open the **Activity** tab and there is every run, step by step, with **how long each one took** and **exactly what each speaker answered**. ⏱️ When something misbehaves you can see why, in seconds — instead of guessing at a log file. A step over three seconds is also called out by name in the Homebridge log.
+Open the **Activity** tab and there is every run, step by step, with **how long each one took** and **exactly what each speaker answered**. ⏱️ When something misbehaves you can see why, in seconds — instead of guessing at a log file. A step over five seconds is also called out by name in the Homebridge log, and the list survives a restart.
+
+A scene isn't done when the speaker says *OK* — it is done when the speaker is **playing**. If the music doesn't start, the scene loads it afresh and tries again, up to three times. Press pause meanwhile, or put something else on in the Sonos app, and it steps aside. 🎧
 
 ---
 
@@ -311,7 +313,7 @@ The settings page shows two fields on purpose. These are still read from `config
 Issues and pull requests are very welcome. The test suite is the contract:
 
 ```bash
-npm test        # 229 unit and integration tests against a full mock Sonos household
+npm test        # 253 unit and integration tests against a full mock Sonos household
 npm run test:ui # 114 checks driving the real settings UI in Chromium
 ```
 
