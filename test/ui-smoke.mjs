@@ -834,6 +834,16 @@ check('den nye højttaler fik en lydstyrke i musikscenerne', party.steps[0].para
   JSON.stringify(party.steps[0].params.volumes.Terrace));
 check('panelet forsvinder når den er sat op', (await page.textContent('#new-players')).includes('Nye højttalere') === false);
 
+// Et klik efterlader fokus på knappen. Siden tog det for, at nogen var midt i
+// noget, og tegnede ikke om, før man klikkede et andet sted.
+await page.click('#player-grid [data-act="player-toggle"]');
+ROOMS.push('Loft');
+await page.waitForTimeout(1200);
+check('kortene opdateres efter et tryk på play/pause', (await page.textContent('#player-grid')).includes('Loft'));
+ROOMS.pop();
+await page.click('#btn-refresh');
+await page.waitForTimeout(500);
+
 // --- the editor says what is missing, while it is missing -----------------
 await page.click('.sf-tab[data-tab="scenes"]');
 await page.waitForTimeout(250);

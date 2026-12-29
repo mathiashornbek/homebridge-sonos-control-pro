@@ -31,6 +31,8 @@ færdig, når højttaleren spiller.
 - **Loggen siger hvorfor.** Afvisninger har årsagen med, manglende lydstyrker bliver
   nævnt, og "næste" på en radiostation er ikke længere en fejl.
 - **Aktiviteten overlever en genstart.**
+- **Kortene i indstillingerne opdateres efter et klik.** De viste den gamle tilstand,
+  til man klikkede et andet sted på siden.
 - `npm run lint` tjekker alle filer og ikke kun `index.js`. 24 nye tests.
 
 ---

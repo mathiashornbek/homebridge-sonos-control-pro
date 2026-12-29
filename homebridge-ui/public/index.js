@@ -900,6 +900,12 @@ function playersBusy() {
   // arrowing a slider or typing a level.
   const active = document.activeElement;
   if (!active || active === document.body) return false;
+  // En knap, der lige er klikket på med musen, har også fokus — men der er ingen
+  // i gang med noget. Talte den med, stod kortet og viste den gamle tilstand,
+  // til man klikkede et andet sted. Tastaturfokus skal stadig have fred, og det
+  // skal adressefeltet også: det folder sig sammen, når der tegnes om.
+  const clicked = active.matches('#player-grid button, #new-players button');
+  if (clicked && !active.matches(':focus-visible')) return false;
   return Boolean(active.closest?.('#player-grid, #new-players, #manual-ips'));
 }
 
@@ -2757,6 +2763,8 @@ function wireApp() {
     if (act === 'adopt-players') {
       const volume = num($('#adopt-volume')?.value ?? state.adoptVolume, 12);
       const names = unconfiguredPlayers();
+      // Panelet skal væk bagefter, også når knappen blev trykket fra tastaturet.
+      button.blur();
       button.disabled = true;
       try {
         const result = await api('POST', '/players/adopt', { names, volume });

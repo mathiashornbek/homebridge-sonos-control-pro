@@ -15,7 +15,7 @@
   <a href="https://github.com/mathiashornbek/homebridge-sonos-control-pro/actions"><img src="https://img.shields.io/github/actions/workflow/status/mathiashornbek/homebridge-sonos-control-pro/test.yml?label=CI" alt="CI-status"></a>
   <img src="https://img.shields.io/badge/node-22%20%7C%2024%20%7C%2026-brightgreen" alt="Node 22, 24 og 26">
   <img src="https://img.shields.io/badge/homebridge-1.8%20%7C%202.x-purple" alt="Homebridge 1.8 og 2.x">
-  <img src="https://img.shields.io/badge/tests-253%20%2B%20114-orange" alt="253 tests, 114 browserkontroller">
+  <img src="https://img.shields.io/badge/tests-253%20%2B%20115-orange" alt="253 tests, 115 browserkontroller">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT-licens"></a>
 </p>
 
@@ -314,7 +314,7 @@ Issues og pull requests er meget velkomne. Testsuiten er kontrakten:
 
 ```bash
 npm test        # 253 tests mod en komplet efterligning af en Sonos-husstand
-npm run test:ui # 114 kontroller der styrer den rigtige brugerflade i Chromium
+npm run test:ui # 115 kontroller der styrer den rigtige brugerflade i Chromium
 ```
 
 Begge kører i CI på **Node 22, 24 og 26** — de to versioner Homebridge understøtter, plus Current, så en ændring i Node dukker op her før den dukker op i nogens hus.

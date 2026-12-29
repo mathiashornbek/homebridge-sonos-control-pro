@@ -15,7 +15,7 @@
   <a href="https://github.com/mathiashornbek/homebridge-sonos-control-pro/actions"><img src="https://img.shields.io/github/actions/workflow/status/mathiashornbek/homebridge-sonos-control-pro/test.yml?label=CI" alt="CI status"></a>
   <img src="https://img.shields.io/badge/node-22%20%7C%2024%20%7C%2026-brightgreen" alt="Node 22/24/26">
   <img src="https://img.shields.io/badge/homebridge-1.8%20%7C%202.x-purple" alt="Homebridge 1.8/2.x">
-  <img src="https://img.shields.io/badge/tests-253%20%2B%20114-orange" alt="253 unit tests, 114 browser checks">
+  <img src="https://img.shields.io/badge/tests-253%20%2B%20115-orange" alt="253 unit tests, 115 browser checks">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
 </p>
 
@@ -314,7 +314,7 @@ Issues and pull requests are very welcome. The test suite is the contract:
 
 ```bash
 npm test        # 253 unit and integration tests against a full mock Sonos household
-npm run test:ui # 114 checks driving the real settings UI in Chromium
+npm run test:ui # 115 checks driving the real settings UI in Chromium
 ```
 
 Both run in CI on **Node 22, 24 and 26** — the two versions Homebridge supports, plus Current, so a change in Node surfaces here before it surfaces in somebody's house.
